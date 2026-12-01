@@ -1,9 +1,10 @@
 name: Sync fork with upstream
 
-# 修复版：改用 GitHub 官方 merge-upstream API。
-# 旧版在本地 git push --force-with-lease 那一步失败；这个版本不再本地 push，
-# 因此不受 force push 限制、分支规则、lease stale 等因素影响。
-# 注意：走 merge 而不是 reset，fork 上多出来的这一个 workflow 文件会保留。
+# 根因：上游会更新 .github/workflows/workbuddy.yml。GitHub 禁止 GitHub App
+# （含 GITHUB_TOKEN）更新 workflow 文件，除非有 workflows 权限；而 GITHUB_TOKEN
+# 不提供该权限。旧的 git push 和 merge-upstream API 都因此失败（422 / push rejected）。
+# 解决：用 PAT（Secret: SYNC_TOKEN）。classic 勾 repo + workflow；fine-grained 给
+# Contents: read+write 与 Workflows: write（该权限只有 write 档）。
 
 on:
   schedule:
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read          # API 用 PAT，GITHUB_TOKEN 不需要写权限
 
 concurrency:
   group: sync-upstream
@@ -22,13 +23,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Sync with GitHub native merge-upstream
+      - name: Sync fork with upstream
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
           REPO: maohaodong/WorkBuddy-Daily
           UPSTREAM: L0NE-6/WorkBuddy-Daily
         run: |
           set -uo pipefail
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::未配置 Secret SYNC_TOKEN。请创建 PAT 并在仓库 Settings → Secrets and variables → Actions 新增同名 Secret。"
+            exit 1
+          fi
 
           echo "fork:     $REPO (main)"
           echo "upstream: $UPSTREAM (main)"
@@ -60,21 +66,26 @@ jobs:
 
           case "$HTTP" in
             200|204)
-              echo "同步成功（已生成合并提交）"
+              echo "同步成功"
               ;;
             409)
               echo "::error::合并冲突：fork 与上游改了同一处，需人工处理"
               exit 1
               ;;
             422)
-              echo "无需同步：上游没有新提交，或分支名不正确"
+              if grep -q 'refusing to allow' /tmp/response.json; then
+                echo "::error::PAT 缺少 workflows 权限。fine-grained token 需加 Workflows: write；classic token 需勾 repo + workflow。"
+              else
+                echo "::error::同步失败（422）：$(head -c 500 /tmp/response.json)"
+              fi
+              exit 1
               ;;
-            403)
-              echo "::error::权限不足：检查 Settings → Actions → Workflow permissions 是否为 Read and write"
+            401|403)
+              echo "::error::认证或权限失败（HTTP $HTTP）：检查 SYNC_TOKEN 是否过期、是否有该仓库写权限"
               exit 1
               ;;
             *)
-              echo "::error::同步失败，HTTP $HTTP，响应见上方 / Step Summary"
+              echo "::error::同步失败（HTTP $HTTP），响应见上方"
               exit 1
               ;;
           esac
