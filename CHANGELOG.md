@@ -1,13 +1,134 @@
 # 更新日志
 
-## 未发布（青龙本地登录修复）
+## v67（2026-12-15）
 
-- 修复青龙本地登录自动写回：本机 OpenAPI 请求改用 `Session(trust_env=False)`，不再把非法 `trust_env` 参数传给 `requests.get()`。
-- 支持青龙同名变量使用 `&` 拼接的最终环境值，主脚本与登录工具都能正确拆分多账号。
-- 刷新失败或刷新后的 AT/RT 校验失败时不再落盘、不覆盖已有面板变量；成功时使用刷新返回的新 AT/RT。
-- 已有凭据文件会主动收紧到 `0600`，部分同名变量写回失败或清理失败不再静默报告成功。
-- README 改为从 `WORKBUDDY_PHONE`、`WORKBUDDY_SMS_CODE_FILE` / stdin 输入，不再引导把验证码写入命令行。
-- 新增 255 项离线回归覆盖。
+### 日志再精简：以任务 API 为准，只留该账号「真要做」的
+
+v66 的汇总把等级任务（客户端只读）也算进了「待做」，实测输出 `待做 6：expert_summoned、first_chat…`，
+仍然误导。这版按接口来源分类：
+
+- **汇总只统计桌面 / 小程序两源**（等级任务不算待做），并区分「脚本可做」与「需手动」：
+  `📋 任务自动识别：本账号下发 6 项（待做 1：… · 待领奖 0 · 需手动 1：wb_finder_follow）· 静默跳过 24 组`
+- **等级任务** 5 条逐行日志 → 合并为 1 行：`ℹ️ 等级任务 5 项（客户端侧，脚本只读）：…`
+- **已完成项静默**：`🐱首只Buddy 已 claimed`、`🎁兑换X档: 已兑换过`、桌面任务「无需执行/未下发」行
+- **活动任务**：全部已领奖时折叠成一行 `🎪 星巴克协作: 全部已领奖 3/3`，不再逐条刷「已领奖」
+- 桌面任务只在真有活时才打「待做 RichMeow=… skill_1=…」
+
+全量 262 个单测通过。
+
+## v66（2026-12-15）
+
+### 新增：自动识别账号任务，日志只留这个账号真正要做的事
+
+原来不管账号有没有某项任务，都会打一行 `⏭️ xxx: 快照跳过`，一个号能刷十几行
+（实测日志里 20+ 行都是「未下发」）。现在：
+
+- `_run_cloud_task(..., quiet_stats=...)`：整组任务都是「该账号未下发 / 已完成已领奖 / 已达标待领奖 / 未到上线时间」
+  → **静默跳过并计数**，不再逐条打印；
+- `t_buddy_apps`：未下发的 buddy code 静默跳过（不再打「可能已下线」）；
+- 云端任务阶段末尾打**一行汇总**：
+  `📋 任务自动识别：本账号下发 N 项（待做 X：每日签到、体验发现应用 · 待领奖 Y）· 静默跳过 Z 组（未下发/已领奖/未到时间）`
+- 不传 `quiet_stats` 时行为不变（测试与旧调用兼容）。
+
+### 测试
+
+新增 `QuietSkipTests`（3 个用例：静默跳过计数、无快照时不误判、不传 quiet_stats 保持原行为），
+全量 262 个单测通过。
+
+## v65（2026-12-15）
+
+### 线上实测确认：新任务 code 是 `Buddy_APP_Click`
+
+实测日志（v64）：
+```
+Buddy_APP_Click: buddyapp 五连已受理，回读 completed 1/1
+🎁领奖[Buddy_APP_Click]: +50积分+5能量
+```
+动态识别已命中，任务成功领取（+50 积分 + 5 能量）。
+
+### 把 `Buddy_APP_Click` 正式登记（不再只靠动态发现）
+
+- `TASK_NAME_CN` 加 `Buddy_APP_Click` → 「体验发现应用」
+- `_buddy_app_codes()` 默认列表加入 `Buddy_APP_Click`
+- `t_unknown_tasks` 的 known 集合加入该 code —— 不再误报「⚠️未覆盖新任务」
+- `_usage` 别名集合加 `buddy_app_click`
+- 新增测试 `test_buddy_app_click_is_registered`，259 个单测全过
+
+## v64（2026-12-15）
+
+### 修复：「发现应用」类任务统一用真机验证过的 Buddy id
+
+参考社区实测（`misakano7545/workbuddy2api-panel`、`jichie/magpie-workbuddy-tasks` 0.4.12）：
+`Buddy_App` 与 `Buddy_App_QQ` 都用「企鹅教师助手」的 `cb_y5Dy46tPQGGWtueMxXbe` 上报 buddy5 五连，
+进入它会把「进入任意一个 Buddy 应用」和「企鹅教师助手」两项一起点亮。
+
+- 旧代码给 `Buddy_App` 用的 `buddy-app-default` 是占位 id，不是真实应用
+- 现在所有 buddy 任务（含动态发现的新「发现应用」任务）统一用 `cb_y5Dy46tPQGGWtueMxXbe` / `企鹅教师助手`
+- 新增测试 `test_buddy_app_uses_real_qq_buddy_id_for_all_codes`
+
+## v63（2026-12-15）
+
+### 新增：适配 WorkBuddy「体验 WorkBuddy『发现应用』」新任务（50 Credits + 5 能量）
+
+任务要求「升级到电脑端 5.12.3 或以上版本，点击左上角『发现应用』进入任意一个 Buddy 应用」。
+
+- **桌面指纹升到 5.12.3**：`WORKBUDDY_UA_CN` → `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0`，
+  `DESKTOP_VERSION_CN` → `5.12.3`，`DESKTOP_COMMIT_CN` → `ecf7b820832c1ea9d8139651012fe64f67514636`，
+  `DESKTOP_RELEASE_CN` → `1796233767233`（5.12.3 分发包 `cli/product.json` 的 genieVersion/commit/date）。
+  旧 5.9.3 指纹上报的 `ideVersion` 低于任务门槛，会被判版本不够。
+- **动态发现新版「发现应用」任务 code**：`_buddy_app_codes()` 除 `Buddy_App` / `Buddy_App_QQ` 外，
+  按任务标题/描述含「发现应用」「Buddy 应用」自动识别新 code；`_is_growth_task_code` 同步识别，
+  快照门控不会把它当未知任务跳过。
+- 动态任务使用真机验证过的「企鹅教师助手」Buddy（`cb_y5Dy46tPQGGWtueMxXbe`）上报 buddy5 五连。
+
+### 测试
+
+- 新增 `test_buddy_app_codes_discovers_new_discover_app_task`、`test_buddy_app_codes_snapshot_rows`；
+  全量 257 个单测通过。
+
+## v62（2026-12-15）
+
+- `workbuddy_daily.py` 脚本版本号 v3.55 → **v3.56**（之前几版只改了 Release 号，脚本内版本号一直没动）；
+- 五份翻译文档（en / ja / ko / pt-BR / zh-Hant）补上 v60 新增的环境变量：
+  `WORKBUDDY_ACTIVITY_FORCE_CHAT`、`WORKBUDDY_SKIP_CAMPAIGN_APP`、`WORKBUDDY_CAMPAIGN_APP_CLEANUP`，
+  以及 `qinglong_local_login.py` 青龙本地登录入口；
+- README 的「脚本版本」同步到 v3.56。
+
+## v61（2026-12-15）
+
+- 修复 Issue #73：`.github/workflows/test.yml` 的 job 加 `if: github.repository == 'L0NE-6/WorkBuddy-Daily'`，
+  fork 上触发后直接 skip，不再因环境差异（私有 fork 的凭据文件、拆分架构的 workflow）必然失败；
+- 本仓 `test.yml` 仍照常运行，255 项离线测试全通过。
+
+## v60（2026-12-14）
+
+### 新增
+
+- **强制真实对话点亮活跃地图**（Issue #68）：`WORKBUDDY_ACTIVITY_FORCE_CHAT=1` / `--activity-force-chat`
+  跳过合成 `chat_request_send`，直接调免费模型 `glm-5.2` 跑一次真实对话，再用热力图 `score > 0` 回读确认；
+- **App 任务会话自动清理**（Issue #70）：「解锁 App 强大能力」判据落库后删除 App 云端会话，
+  客户端不再堆满 `Simple greeting test`；`WORKBUDDY_CAMPAIGN_APP_CLEANUP=0` 可关闭；
+  新增 `WORKBUDDY_SKIP_CAMPAIGN_APP=1` 可完全跳过该任务（少 100 积分）；
+- **青龙服务器本地登录**（PR #72）：`qinglong_local_login.py`，短信登录拆成 `send` / `login`
+  两次无交互调用，成功后写回面板环境变量 `WORKBUDDY_REFRESH_TOKEN`。
+
+### 修复
+
+- **令牌池 RT 被吊销时回退环境变量**（Issue #71）：`auto_refresh()` 续期返回 revoked 时，
+  从环境变量找同账号新 RT 覆盖后重试；按 JWT `iat` 判断新旧，重新登录的新 RT 能覆盖旧令牌池；
+  401 后的 `_refresh_account_once()` 补 revoked 排查提示。
+
+### 安全加固（PR #72）
+
+- 凭据文件 `0600` 先定权限再写；加入 `.gitignore`；
+- 手机号/验证码从环境变量/文件/stdin 读取，不进 argv；
+- 本地青龙 API 调用 `trust_env=False`；`QL_PORT` 校验 1–65535；
+- 短信/登录/刷新请求恢复 TLS 校验（无 `verify=False` 残留）；
+- `mask()` 的 `v[-0:]` 切片陷阱修复。
+
+### 测试
+
+- 新增 `tests/test_qinglong_local_login.py` 与 `.github/workflows/test.yml`，全量 255 个单测通过。
 
 ## v59（2026-11-26）
 
